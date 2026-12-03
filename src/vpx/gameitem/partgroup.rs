@@ -80,39 +80,47 @@ mod visibility_mask_tests {
 }
 
 /// Coordinate space a part group is positioned in, mirroring vpinball's
-/// `PartGroup::SpaceReference`.
+/// `VPX::SpaceReference` (`src/core/SceneLayout.h`).
+///
+/// The stored values are those of vpinball 10.9.0: `0` inherit, `1`
+/// playfield, `2` room. The 10.8.1 development builds used another
+/// numbering until November 2026 (`0` playfield, `1` cabinet, `2` cabinet
+/// feet, `3` room, `4` inherit) without a file version change, so a file
+/// saved by one of those builds reads with the current meaning of its
+/// numbers, as it does in vpinball.
 ///
 /// Values this library does not know are kept in [`SpaceReference::Other`] so the
-/// table round-trips unchanged; reading one logs a warning.
+/// table round-trips unchanged; reading one logs a warning. vpinball resets
+/// such a value to `Inherit` on load.
+///
+/// In JSON the value is the lowercase variant name. The names of the
+/// removed spaces are still read: `"cabinet"` as [`SpaceReference::Playfield`]
+/// (vpinball merged the cabinet space into the playfield space) and
+/// `"cabinet_feet"` as [`SpaceReference::Room`].
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(test, derive(proptest_derive::Arbitrary))]
 pub enum SpaceReference {
-    /// Relative to cabinet with playfield inclination and local coordinate system applied (usual local playfield coordinate system tailored for table design)
-    Playfield,
-    /// Relative to cabinet feet, with height adjustment (with height adjustment for lockbar to match cabinet lockbar height after scaling)
-    Cabinet,
-    /// Relative to room, scaled to fit cabinet size (without any height adjustment, for cabinet feet to touch ground)
-    CabinetFeet,
-    /// Base space, aligned to (offsetted) real world, without any scaling (to match real world room in AR/VR)
-    Room,
     /// Inherit space reference from parent (note that root defaults to Playfield reference space)
     Inherit,
+    /// Relative to the room with scaling, height adjustment and playfield inclination applied (table design coordinate system, including the cabinet which moves with it)
+    Playfield,
+    /// Base space, aligned to (offsetted) real world, without any scaling (to match real world room in AR/VR)
+    Room,
     /// A value not known to this library, kept as is.
     ///
     /// Must not be constructed with a value that maps to a named variant:
     /// it would write the same bytes as the named variant and read back as
     /// it, breaking round-trip equality. The library itself never does
     /// (`From` normalizes known values to their named variants).
-    Other(#[cfg_attr(test, proptest(strategy = "5..=u32::MAX"))] u32),
+    Other(#[cfg_attr(test, proptest(strategy = "3..=u32::MAX"))] u32),
 }
+
 impl From<u32> for SpaceReference {
     fn from(value: u32) -> Self {
         match value {
-            0 => SpaceReference::Playfield,
-            1 => SpaceReference::Cabinet,
-            2 => SpaceReference::CabinetFeet,
-            3 => SpaceReference::Room,
-            4 => SpaceReference::Inherit,
+            0 => SpaceReference::Inherit,
+            1 => SpaceReference::Playfield,
+            2 => SpaceReference::Room,
             other => {
                 warn!("Unknown SpaceReference value {other}, keeping it as is");
                 SpaceReference::Other(other)
@@ -120,18 +128,18 @@ impl From<u32> for SpaceReference {
         }
     }
 }
+
 impl From<&SpaceReference> for u32 {
     fn from(value: &SpaceReference) -> Self {
         match value {
-            SpaceReference::Playfield => 0,
-            SpaceReference::Cabinet => 1,
-            SpaceReference::CabinetFeet => 2,
-            SpaceReference::Room => 3,
-            SpaceReference::Inherit => 4,
+            SpaceReference::Inherit => 0,
+            SpaceReference::Playfield => 1,
+            SpaceReference::Room => 2,
             SpaceReference::Other(value) => *value,
         }
     }
 }
+
 /// Serialize to lowercase string, or the raw number for [`SpaceReference::Other`]
 impl Serialize for SpaceReference {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -139,16 +147,14 @@ impl Serialize for SpaceReference {
         S: serde::Serializer,
     {
         match self {
-            SpaceReference::Playfield => serializer.serialize_str("playfield"),
-            SpaceReference::Cabinet => serializer.serialize_str("cabinet"),
-            SpaceReference::CabinetFeet => serializer.serialize_str("cabinet_feet"),
-            SpaceReference::Room => serializer.serialize_str("room"),
             SpaceReference::Inherit => serializer.serialize_str("inherit"),
+            SpaceReference::Playfield => serializer.serialize_str("playfield"),
+            SpaceReference::Room => serializer.serialize_str("room"),
             SpaceReference::Other(value) => serializer.serialize_u32(*value),
         }
     }
 }
-/// Deserialize from lowercase string, or from the raw number
+
 impl<'de> Deserialize<'de> for SpaceReference {
     fn deserialize<D>(deserializer: D) -> Result<SpaceReference, D::Error>
     where
@@ -177,14 +183,14 @@ impl<'de> Deserialize<'de> for SpaceReference {
                 E: serde::de::Error,
             {
                 match value {
-                    "playfield" => Ok(SpaceReference::Playfield),
-                    "cabinet" => Ok(SpaceReference::Cabinet),
-                    "cabinet_feet" => Ok(SpaceReference::CabinetFeet),
-                    "room" => Ok(SpaceReference::Room),
                     "inherit" => Ok(SpaceReference::Inherit),
+                    // "cabinet" is the removed cabinet space, now part of the playfield space
+                    "playfield" | "cabinet" => Ok(SpaceReference::Playfield),
+                    // "cabinet_feet" is the removed cabinet feet space
+                    "room" | "cabinet_feet" => Ok(SpaceReference::Room),
                     _ => Err(serde::de::Error::unknown_variant(
                         value,
-                        &["playfield", "cabinet", "cabinet_feet", "room", "inherit"],
+                        &["inherit", "playfield", "room"],
                     )),
                 }
             }
@@ -208,6 +214,25 @@ mod space_reference_open_enum_tests {
         assert!(
             serde_json::from_value::<SpaceReference>(serde_json::json!("no_such_variant")).is_err()
         );
+    }
+
+    #[test]
+    fn stored_values_match_vpinball() {
+        assert_eq!(SpaceReference::from(0), SpaceReference::Inherit);
+        assert_eq!(SpaceReference::from(1), SpaceReference::Playfield);
+        assert_eq!(SpaceReference::from(2), SpaceReference::Room);
+        assert_eq!(SpaceReference::from(3), SpaceReference::Other(3));
+        for value in 0..5 {
+            assert_eq!(u32::from(&SpaceReference::from(value)), value);
+        }
+    }
+
+    #[test]
+    fn removed_space_names_are_still_read() {
+        let read =
+            |name: &str| serde_json::from_value::<SpaceReference>(serde_json::json!(name)).unwrap();
+        assert_eq!(read("cabinet"), SpaceReference::Playfield);
+        assert_eq!(read("cabinet_feet"), SpaceReference::Room);
     }
 }
 
@@ -274,8 +299,7 @@ pub struct PartGroup {
     /// group without an explicit space resolves to
     /// [`SpaceReference::Playfield`]. Parts whose resolved space is not the
     /// playfield are decoration (cabinet, room) and get no physics
-    /// colliders. vpinball's default for a new group is `Playfield`; this
-    /// library's [`Default`] uses `Inherit`.
+    /// colliders. Default: `Inherit`.
     ///
     /// BIFF tag `SPRF`
     pub space_reference: SpaceReference,
@@ -504,7 +528,7 @@ mod tests {
             },
             backglass: true,
             visibility_mask: Some(VisibilityMask::PLAYFIELD.into()),
-            space_reference: SpaceReference::Cabinet,
+            space_reference: SpaceReference::Room,
             player_mode_visibility_mask: Some(0x00FF),
             is_locked: true,
             editor_layer_name: Some("Layer 1".to_string()),
@@ -528,7 +552,7 @@ mod tests {
             },
             backglass: true,
             visibility_mask: Some(VisibilityMask::PLAYFIELD.into()),
-            space_reference: SpaceReference::Cabinet,
+            space_reference: SpaceReference::Room,
             player_mode_visibility_mask: Some(0x00FF),
             is_locked: true,
             editor_layer_name: Some("Layer 1".to_string()),

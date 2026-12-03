@@ -215,7 +215,7 @@ mod material_type_open_enum_tests {
 
 /**
  * Only used for backward compatibility loading and saving (VPX version < 10.8)
-*/
+ */
 #[derive(Debug, PartialEq)]
 #[cfg_attr(test, derive(proptest_derive::Arbitrary))]
 pub struct SaveMaterial {
