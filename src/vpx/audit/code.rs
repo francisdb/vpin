@@ -2,6 +2,7 @@
 //! properties and mixed line endings.
 
 use super::{Kind, VPX};
+use crate::vpx::gameitem::GameItemEnum;
 use std::collections::HashSet;
 
 /// A script that mixes line ending styles
@@ -141,6 +142,45 @@ pub(super) fn check_deprecated_controller_properties(vpx: &VPX, findings: &mut V
     }
 }
 
+/// The members of the flasher `VideoCap` API (flasher.cpp)
+pub(super) const VIDEO_CAP_MEMBERS: &[&str] =
+    &["VideoCapWidth", "VideoCapHeight", "VideoCapUpdate"];
+
+/// vpinball's own audit of the same (TableAudit.cpp): a finding per
+/// flasher the script addresses by name, or one for the script when the
+/// API is only reached some other way, such as inside `With`
+pub(super) fn check_video_cap(vpx: &VPX, findings: &mut Vec<Kind>) {
+    let code = script_code(&vpx.gamedata.code.string);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let used = code.split(|c: char| !is_word(c)).any(|word| {
+        VIDEO_CAP_MEMBERS
+            .iter()
+            .any(|member| member.eq_ignore_ascii_case(word))
+    });
+    if !used {
+        return;
+    }
+    let mut attributed = false;
+    for item in &vpx.gameitems {
+        if !matches!(item, GameItemEnum::Flasher(_)) {
+            continue;
+        }
+        let call = format!("{}.videocap", item.name().to_lowercase());
+        let called = code
+            .match_indices(&call)
+            .any(|(position, _)| !code[..position].chars().next_back().is_some_and(is_word));
+        if called {
+            findings.push(Kind::DeprecatedVideoCap {
+                flasher: Some(item.name().to_string()),
+            });
+            attributed = true;
+        }
+    }
+    if !attributed {
+        findings.push(Kind::DeprecatedVideoCap { flasher: None });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +208,53 @@ mod tests {
         assert_eq!(
             findings[0].to_string(),
             "script mixes line endings: 2 CRLF, 1 LF, 1 CR"
+        );
+    }
+
+    #[test]
+    fn the_flasher_video_cap_api_is_reported() {
+        use crate::vpx::gameitem::flasher::Flasher;
+        let video_cap = |vpx: &VPX| -> Vec<Kind> {
+            audit_kinds(vpx)
+                .into_iter()
+                .filter(|finding| matches!(finding, Kind::DeprecatedVideoCap { .. }))
+                .collect()
+        };
+        let mut vpx = clean_vpx();
+        for name in ["Screen", "Other"] {
+            vpx.gameitems.push(GameItemEnum::Flasher(Flasher {
+                name: name.to_string(),
+                ..Default::default()
+            }));
+        }
+        vpx.gamedata.gameitems_size += 2;
+        // a comment, a string and a longer name do not count
+        vpx.gamedata.set_code(
+            "Option Explicit\r\n' Screen.VideoCapUpdate \"x\"\r\nx = \"Other.VideoCapWidth\"\r\nMyScreen.Visible = 1\r\n"
+                .to_string(),
+        );
+        assert_eq!(video_cap(&vpx), vec![]);
+
+        vpx.gamedata.set_code(
+            "Option Explicit\r\nSCREEN.VideoCapWidth = 640\r\nScreen.VideoCapUpdate \"x\"\r\n"
+                .to_string(),
+        );
+        let findings = video_cap(&vpx);
+        assert_eq!(
+            findings,
+            vec![Kind::DeprecatedVideoCap {
+                flasher: Some("Screen".to_string()),
+            }]
+        );
+        assert_eq!(findings[0].severity(), Severity::Error);
+
+        vpx.gamedata.set_code(
+            "Option Explicit\r\nWith GetScreen()\r\n.VideoCapHeight = 480\r\nEnd With\r\n"
+                .to_string(),
+        );
+        assert_eq!(
+            video_cap(&vpx),
+            vec![Kind::DeprecatedVideoCap { flasher: None }]
         );
     }
 

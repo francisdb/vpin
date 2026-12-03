@@ -291,6 +291,34 @@ pub(crate) enum Kind {
         /// What is wrong with the mesh
         reason: String,
     },
+    /// A friction that is negative or not a number, on the table, on a
+    /// part whose friction the physics use, or on a material. vpinball
+    /// sets it to 0 when it loads the table and lists that in its own
+    /// audit; earlier versions computed with it
+    InvalidFriction {
+        /// What carries the friction: type and name of the game item,
+        /// `Material "name"`, or `table settings`
+        item: String,
+        /// The stored friction, as text so the finding stays comparable
+        friction: String,
+    },
+    /// A visible gate with its bracket shown, on a table using the 10.9
+    /// physics profile, whose bracket side plates are low enough for a
+    /// ball to hit them. Under that profile the plates collide
+    GateBracketReachesBall {
+        /// Type and name of the gate
+        item: String,
+        /// The gate height that lifts the plates clear of the ball, as
+        /// text so the finding stays comparable
+        raise_to: String,
+    },
+    /// The script uses the flasher `VideoCap` API, which vpinball
+    /// deprecated in favor of plugins
+    DeprecatedVideoCap {
+        /// Name of the flasher the script calls it on, `None` when no
+        /// flasher is addressed by its name
+        flasher: Option<String>,
+    },
     /// An image no game item or table setting uses and the script never
     /// names; it only adds to the file
     UnusedImage {
@@ -683,8 +711,10 @@ impl Kind {
             Kind::SoundExtensionMismatch { .. } => Severity::Info,
             Kind::SoundWithoutExtension { .. } => Severity::Warning,
             Kind::UnreadableImage { error: None, .. } => Severity::Suggestion,
+            Kind::InvalidFriction { .. } | Kind::GateBracketReachesBall { .. } => Severity::Warning,
             Kind::NegativeLightIntensity { .. }
             | Kind::InvalidMesh { .. }
+            | Kind::DeprecatedVideoCap { .. }
             | Kind::StereoTableSound { .. }
             | Kind::BallIdAssigned { .. } => Severity::Error,
             Kind::MissingOptionExplicit | Kind::RndWithoutRandomize => Severity::Suggestion,
@@ -868,6 +898,24 @@ impl fmt::Display for Kind {
             Kind::InvalidMesh { item, reason } => write!(
                 f,
                 "{item}: {reason}, vpinball drops the mesh: the part is not drawn and has no collision"
+            ),
+            Kind::InvalidFriction { item, friction } => write!(
+                f,
+                "{item}: invalid friction {friction}, vpinball sets it to 0 when it loads the table"
+            ),
+            Kind::GateBracketReachesBall { item, raise_to } => write!(
+                f,
+                "{item}: its bracket plates reach into the ball, which catches them under the 10.9 physics profile; raise the gate to {raise_to} or hide the bracket"
+            ),
+            Kind::DeprecatedVideoCap {
+                flasher: Some(flasher),
+            } => write!(
+                f,
+                "Flasher {flasher:?}: the script uses its deprecated VideoCap API (VideoCapWidth, VideoCapHeight, VideoCapUpdate), superseded by plugins"
+            ),
+            Kind::DeprecatedVideoCap { flasher: None } => write!(
+                f,
+                "script uses the deprecated flasher VideoCap API (VideoCapWidth, VideoCapHeight, VideoCapUpdate), superseded by plugins"
             ),
             Kind::HugeMesh {
                 item,
@@ -1172,6 +1220,9 @@ impl Kind {
             Kind::DeprecatedControllerProperty { .. } => "deprecated-controller-property",
             Kind::HugeMesh { .. } => "huge-mesh",
             Kind::InvalidMesh { .. } => "invalid-mesh",
+            Kind::InvalidFriction { .. } => "invalid-friction",
+            Kind::GateBracketReachesBall { .. } => "gate-bracket-reaches-ball",
+            Kind::DeprecatedVideoCap { .. } => "deprecated-video-cap",
             Kind::UnusedImage { .. } => "unused-image",
             Kind::UnusedSound { .. } => "unused-sound",
             Kind::SameAssetData { .. } => "same-asset-data",
@@ -1240,6 +1291,7 @@ pub(crate) fn audit_kinds(vpx: &VPX) -> Vec<Kind> {
 
     code::check_deprecated_properties(vpx, &mut findings);
     code::check_deprecated_controller_properties(vpx, &mut findings);
+    code::check_video_cap(vpx, &mut findings);
     assets::check_unused_assets(vpx, &mut findings);
     assets::check_same_asset_data(vpx, &mut findings);
     assets::check_sound_calls(vpx, &mut findings);
@@ -1258,6 +1310,8 @@ pub(crate) fn audit_kinds(vpx: &VPX) -> Vec<Kind> {
         items::check_mesh_validity(item, &mut findings);
     }
     items::check_primitive_translucency(vpx, &mut findings);
+    items::check_friction(vpx, &mut findings);
+    items::check_gate_brackets(vpx, &mut findings);
     assets::check_stereo_sounds(vpx, &mut findings);
     assets::check_sound_storage(vpx, &mut findings);
 

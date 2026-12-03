@@ -110,13 +110,18 @@ impl Kind {
             | Kind::NonStandardFont { item, .. }
             | Kind::HugeMesh { item, .. }
             | Kind::InvalidMesh { item, .. }
+            | Kind::InvalidFriction { item, .. }
+            | Kind::GateBracketReachesBall { item, .. }
             | Kind::TextboxUsedForDmd { item }
             | Kind::FastTimer { item, .. }
             | Kind::NegativeLightIntensity { item }
             | Kind::OpaquePrimitiveTranslucency { item }
             | Kind::StaticPrimitiveInScript { item, .. }
             | Kind::LightCannotFade { item, .. } => Some(ItemRef::Label(item)),
-            Kind::TimerWithoutHandler { item, .. } => Some(ItemRef::Name(item)),
+            Kind::TimerWithoutHandler { item, .. }
+            | Kind::DeprecatedVideoCap {
+                flasher: Some(item),
+            } => Some(ItemRef::Name(item)),
             Kind::DuplicateName {
                 kind: NameKind::GameItem,
                 name,
@@ -161,6 +166,12 @@ impl Kind {
             }
             Kind::DeprecatedControllerProperty { property } => {
                 find_word(script, &format!(".{property}"))
+            }
+            Kind::DeprecatedVideoCap { flasher } => {
+                let object = flasher.as_deref().unwrap_or_default();
+                super::code::VIDEO_CAP_MEMBERS
+                    .iter()
+                    .find_map(|member| find_word(script, &format!("{object}.{member}")))
             }
             Kind::MissingSound { sound } => script_matches(script, &format!("\"{sound}\""), false)
                 .into_iter()
