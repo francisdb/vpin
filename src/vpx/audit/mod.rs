@@ -312,8 +312,8 @@ pub(crate) enum Kind {
         /// text so the finding stays comparable
         raise_to: String,
     },
-    /// The script uses the flasher `VideoCap` API, which vpinball
-    /// deprecated in favor of plugins
+    /// The script of a table saved by vpinball 10.9 or later uses the
+    /// flasher `VideoCap` API, which 10.9 deprecated in favor of plugins
     DeprecatedVideoCap {
         /// Name of the flasher the script calls it on, `None` when no
         /// flasher is addressed by its name
@@ -897,11 +897,11 @@ impl fmt::Display for Kind {
             }
             Kind::InvalidMesh { item, reason } => write!(
                 f,
-                "{item}: {reason}, vpinball drops the mesh: the part is not drawn and has no collision"
+                "{item}: {reason}; vpinball 10.9 drops the mesh, so the part is not drawn and has no collision, earlier versions can crash on it"
             ),
             Kind::InvalidFriction { item, friction } => write!(
                 f,
-                "{item}: invalid friction {friction}, vpinball sets it to 0 when it loads the table"
+                "{item}: invalid friction {friction}; vpinball 10.9 sets it to 0 when it loads the table, earlier versions compute with it"
             ),
             Kind::GateBracketReachesBall { item, raise_to } => write!(
                 f,
@@ -911,11 +911,11 @@ impl fmt::Display for Kind {
                 flasher: Some(flasher),
             } => write!(
                 f,
-                "Flasher {flasher:?}: the script uses its deprecated VideoCap API (VideoCapWidth, VideoCapHeight, VideoCapUpdate), superseded by plugins"
+                "Flasher {flasher:?}: the script uses its VideoCap API (VideoCapWidth, VideoCapHeight, VideoCapUpdate), deprecated since vpinball 10.9 and superseded by plugins"
             ),
             Kind::DeprecatedVideoCap { flasher: None } => write!(
                 f,
-                "script uses the deprecated flasher VideoCap API (VideoCapWidth, VideoCapHeight, VideoCapUpdate), superseded by plugins"
+                "script uses the flasher VideoCap API (VideoCapWidth, VideoCapHeight, VideoCapUpdate), deprecated since vpinball 10.9 and superseded by plugins"
             ),
             Kind::HugeMesh {
                 item,

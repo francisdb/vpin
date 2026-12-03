@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(findings[0].severity(), Severity::Warning);
         assert_eq!(
             findings[1].to_string(),
-            "Rubber \"Slippery\": invalid friction NaN, vpinball sets it to 0 when it loads the table"
+            "Rubber \"Slippery\": invalid friction NaN; vpinball 10.9 sets it to 0 when it loads the table, earlier versions compute with it"
         );
     }
 
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(findings[0].severity(), Severity::Error);
         assert_eq!(
             findings[0].to_string(),
-            "Primitive \"Beyond\": 1 of 3 mesh indices point beyond its 3 vertices, vpinball drops the mesh: the part is not drawn and has no collision"
+            "Primitive \"Beyond\": 1 of 3 mesh indices point beyond its 3 vertices; vpinball 10.9 drops the mesh, so the part is not drawn and has no collision, earlier versions can crash on it"
         );
     }
 
