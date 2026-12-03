@@ -431,6 +431,20 @@ pub(crate) struct ReadObjResult {
     pub(crate) vpx_encoded_vertices: BytesMut,
 }
 
+/// Number of vertices no face refers to. The indices are expected to be in
+/// range, which [`read_obj_with_options`] guarantees.
+fn count_unused_vertices(vertex_count: usize, indices: &[VpxFace]) -> usize {
+    let mut used = vec![false; vertex_count];
+    for face in indices {
+        for index in [face.i0, face.i1, face.i2] {
+            if let Some(slot) = used.get_mut(index as usize) {
+                *slot = true;
+            }
+        }
+    }
+    used.iter().filter(|used| !**used).count()
+}
+
 pub(crate) fn read_obj_from_reader<R: BufRead>(reader: &mut R) -> io::Result<ReadObjResult> {
     read_obj_from_reader_with_options(reader, true)
 }
@@ -464,6 +478,14 @@ pub(crate) fn read_obj_from_reader_with_options<R: BufRead>(
         indices,
     } = read_obj_with_options(&mut reader, convert_to_left_handed)
         .map_err(|e| io::Error::other(format!("Error reading obj: {}", e)))?;
+
+    let unused_vertices = count_unused_vertices(vertices.len(), &indices);
+    if unused_vertices > 0 {
+        warn!(
+            "OBJ object {name:?}: {unused_vertices} of {} vertices are not used by any face",
+            vertices.len()
+        );
+    }
 
     let mut final_vertices = Vec::with_capacity(vertices.len());
     let mut vpx_encoded_vertices = BytesMut::with_capacity(vertices.len() * 32);
@@ -623,6 +645,16 @@ impl VpxObjReader {
             ));
         }
 
+        // The fast path below takes one vertex per index, which only holds
+        // when the three lists have the same length.
+        let vertex_count = self.vertices.len();
+        if !self.needs_normalize
+            && (self.texture_coordinates.len() != vertex_count
+                || self.normals.len() != vertex_count)
+        {
+            self.needs_normalize = true;
+        }
+
         if self.needs_normalize {
             let normalized = triangulate_and_dedup(
                 &self.raw_faces,
@@ -675,6 +707,21 @@ impl VpxObjReader {
             // `WriteFaceInfoLong` reversal; with `false` we preserve the
             // source winding for callers importing OBJ files already in
             // vpinball-internal convention.
+            for (face_index, face) in self.raw_faces.iter().enumerate() {
+                for corner in face {
+                    if corner.v == 0 || corner.v as usize > vertex_count {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            format!(
+                                "face {}: vertex index {} out of range (have {})",
+                                face_index + 1,
+                                corner.v,
+                                vertex_count
+                            ),
+                        ));
+                    }
+                }
+            }
             let indices = self
                 .raw_faces
                 .iter()
@@ -1090,7 +1137,9 @@ f 1/1/1 2/2/2 3/3/3
     fn test_read_obj_with_nan() -> TestResult {
         let obj_contents = r#"o with_nan
 v 1.0 2.0 3.0
+v 4.0 5.0 6.0
 vt 2.0 4.0
+vt 3.0 5.0
 # vpx 01 02 03 04 05 06 07 08 09 0a 0b 0c
 vn NaN 1.0 0.0
 vn 1.0 2.0 3.0
@@ -1100,8 +1149,11 @@ f 1/1/1 1/1/1 1/1/1
         let read_data = read_obj(&mut reader)?;
         let expected = ObjData {
             name: "with_nan".to_string(),
-            vertices: vec![(1.0f32, 2.0f32, 3.0f32, None)],
-            texture_coordinates: vec![(2.0f32, Some(4.0f64), None)],
+            vertices: vec![
+                (1.0f32, 2.0f32, 3.0f32, None),
+                (4.0f32, 5.0f32, 6.0f32, None),
+            ],
+            texture_coordinates: vec![(2.0f32, Some(4.0f64), None), (3.0f32, Some(5.0f64), None)],
             normals: vec![
                 VpxObjNormal::new(
                     f32::NAN,
@@ -1464,6 +1516,54 @@ f 1/1/1 1/1/1 1/1/1
             read_result.unwrap_err().to_string(),
             "Error reading obj: line 1: Unknown line prefix: this"
         );
+    }
+
+    fn vpinball_style_obj(vertex_count: usize, extra_normals: usize, faces: &str) -> String {
+        let mut obj = String::from("o mesh\n");
+        for i in 0..vertex_count {
+            obj += &format!("v {i} 0 0\n");
+        }
+        for i in 0..vertex_count {
+            obj += &format!("vt {i} 0\n");
+        }
+        for _ in 0..vertex_count + extra_normals {
+            obj += "vn 0 0 1\n";
+        }
+        obj + faces
+    }
+
+    fn read_str(obj: &str) -> io::Result<ReadObjResult> {
+        read_obj_from_reader(&mut BufReader::new(Cursor::new(obj.as_bytes())))
+    }
+
+    #[test]
+    fn vpinball_style_face_beyond_the_vertices_is_an_error() {
+        let obj = vpinball_style_obj(3, 0, "f 1/1/1 2/2/2 3/3/3\nf 2/2/2 3/3/3 4/4/4\n");
+        let error = read_str(&obj).err().unwrap().to_string();
+        assert_eq!(
+            error,
+            "Error reading obj: face 2: vertex index 4 out of range (have 3)"
+        );
+    }
+
+    #[test]
+    fn unused_vertices_are_counted_and_kept() -> TestResult {
+        let obj = vpinball_style_obj(5, 0, "f 1/1/1 2/2/2 3/3/3\n");
+        let result = read_str(&obj)?;
+        assert_eq!(result.vertices.len(), 5);
+        assert_eq!(count_unused_vertices(5, &result.indices), 2);
+        Ok(())
+    }
+
+    /// Matching `v/vt/vn` triangles over lists of different lengths are not
+    /// one vertex per index: they are read like any other OBJ.
+    #[test]
+    fn vpinball_style_faces_over_uneven_lists_are_normalized() -> TestResult {
+        let obj = vpinball_style_obj(3, 2, "f 1/1/1 2/2/2 3/3/3\n");
+        let result = read_str(&obj)?;
+        assert_eq!(result.final_vertices.len(), 3);
+        assert_eq!(result.indices.len(), 1);
+        Ok(())
     }
 
     /// Reading a Blender-format OBJ (n-gons + mismatched `v/vt/vn` indices)
