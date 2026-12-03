@@ -118,6 +118,40 @@ pub(super) fn check_mesh_size(item: &GameItemEnum, findings: &mut Vec<Kind>) {
     }
 }
 
+/// What vpinball 10.9 checks before it keeps a loaded mesh
+/// (primitive.cpp `DropInvalidMesh`)
+pub(super) fn check_mesh_validity(item: &GameItemEnum, findings: &mut Vec<Kind>) {
+    let GameItemEnum::Primitive(primitive) = item else {
+        return;
+    };
+    if !primitive.use_3d_mesh {
+        return;
+    }
+    let reason = match primitive.read_mesh() {
+        Ok(Some(mesh)) => {
+            let vertices = mesh.vertices.len();
+            let beyond = mesh
+                .indices
+                .iter()
+                .flat_map(|face| [face.i0, face.i1, face.i2])
+                .filter(|index| *index < 0 || *index as usize >= vertices)
+                .count();
+            if beyond == 0 {
+                return;
+            }
+            let indices = mesh.indices.len() * 3;
+            format!("{beyond} of {indices} mesh indices point beyond its {vertices} vertices")
+        }
+        Ok(None) => return,
+        Err(crate::vpx::expanded::WriteError::Io(error)) => format!("mesh does not read ({error})"),
+        Err(error) => format!("mesh does not read ({error})"),
+    };
+    findings.push(Kind::InvalidMesh {
+        item: item_label(item),
+        reason,
+    });
+}
+
 /// vpinball's own audit of the same (pintable.cpp `AuditTable`). The
 /// translucency is the effective one: vpinball already switches it off at
 /// load for an opaque material in a table saved before 10.8
@@ -270,6 +304,65 @@ mod tests {
             }]
         );
         assert_eq!(findings[0].severity(), Severity::Info);
+    }
+
+    #[test]
+    fn a_mesh_vpinball_drops_is_an_error() {
+        use crate::vpx::gameitem::primitive::{Primitive, compress_mesh_data};
+        use crate::vpx::mesh::test_utils::create_minimal_mesh_data;
+        let mesh_primitive = |name: &str| {
+            let (vertices, indices, num_vertices, num_indices) = create_minimal_mesh_data();
+            Primitive {
+                name: name.to_string(),
+                use_3d_mesh: true,
+                num_vertices: Some(num_vertices),
+                num_indices: Some(num_indices),
+                compressed_vertices_len: Some(vertices.len() as u32),
+                compressed_vertices_data: Some(vertices),
+                compressed_indices_len: Some(indices.len() as u32),
+                compressed_indices_data: Some(indices),
+                ..Primitive::default()
+            }
+        };
+        // the last corner of the triangle points at an eighth vertex
+        let beyond: Vec<u8> = [0u16, 1, 7].iter().flat_map(|i| i.to_le_bytes()).collect();
+        let mut vpx = clean_vpx();
+        vpx.collections.clear();
+        vpx.gamedata.collections_size = 0;
+        vpx.gameitems = vec![
+            GameItemEnum::Primitive(Box::new(mesh_primitive("Fine"))),
+            GameItemEnum::Primitive(Box::new(Primitive {
+                compressed_indices_data: Some(compress_mesh_data(&beyond).unwrap()),
+                ..mesh_primitive("Beyond")
+            })),
+            GameItemEnum::Primitive(Box::new(Primitive {
+                num_vertices: Some(4),
+                ..mesh_primitive("Short")
+            })),
+        ];
+        vpx.gamedata.gameitems_size = 3;
+        let findings: Vec<Kind> = audit_kinds(&vpx)
+            .into_iter()
+            .filter(|finding| matches!(finding, Kind::InvalidMesh { .. }))
+            .collect();
+        assert_eq!(
+            findings,
+            vec![
+                Kind::InvalidMesh {
+                    item: "Primitive \"Beyond\"".to_string(),
+                    reason: "1 of 3 mesh indices point beyond its 3 vertices".to_string(),
+                },
+                Kind::InvalidMesh {
+                    item: "Primitive \"Short\"".to_string(),
+                    reason: "mesh does not read (Primitive Short declares 4 vertices but its mesh data holds 3)".to_string(),
+                },
+            ]
+        );
+        assert_eq!(findings[0].severity(), Severity::Error);
+        assert_eq!(
+            findings[0].to_string(),
+            "Primitive \"Beyond\": 1 of 3 mesh indices point beyond its 3 vertices, vpinball drops the mesh: the part is not drawn and has no collision"
+        );
     }
 
     fn translucent_primitives(vpx: &VPX) -> Vec<Kind> {
