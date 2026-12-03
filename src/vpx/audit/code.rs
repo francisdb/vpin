@@ -146,10 +146,18 @@ pub(super) fn check_deprecated_controller_properties(vpx: &VPX, findings: &mut V
 pub(super) const VIDEO_CAP_MEMBERS: &[&str] =
     &["VideoCapWidth", "VideoCapHeight", "VideoCapUpdate"];
 
+/// The file version of the first vpinball that deprecates the API, 10.9
+const VIDEO_CAP_DEPRECATED_SINCE: u32 = 1090;
+
 /// vpinball's own audit of the same (TableAudit.cpp): a finding per
 /// flasher the script addresses by name, or one for the script when the
-/// API is only reached some other way, such as inside `With`
+/// API is only reached some other way, such as inside `With`. Only for a
+/// table saved by vpinball 10.9 or later: the API is not deprecated in
+/// the versions an older table is made for
 pub(super) fn check_video_cap(vpx: &VPX, findings: &mut Vec<Kind>) {
+    if vpx.version.u32() < VIDEO_CAP_DEPRECATED_SINCE {
+        return;
+    }
     let code = script_code(&vpx.gamedata.code.string);
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let used = code.split(|c: char| !is_word(c)).any(|word| {
@@ -239,6 +247,9 @@ mod tests {
             "Option Explicit\r\nSCREEN.VideoCapWidth = 640\r\nScreen.VideoCapUpdate \"x\"\r\n"
                 .to_string(),
         );
+        // the template is a 10.7 table, where the API is not deprecated
+        assert_eq!(video_cap(&vpx), vec![]);
+        vpx.version = crate::vpx::version::Version::new(1090);
         let findings = video_cap(&vpx);
         assert_eq!(
             findings,
