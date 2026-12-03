@@ -6,6 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0](https://github.com/francisdb/vpin/compare/v0.41.1...v0.42.0) - 2026-12-03
+
+### Added
+
+- *(audit)* add the checks of the vpinball 10.9 table audit ([#624](https://github.com/francisdb/vpin/pull/624))
+- *(audit)* report primitive meshes vpinball drops at load ([#623](https://github.com/francisdb/vpin/pull/623))
+
+### Fixed
+
+- *(audit)* name the vpinball version in the 10.9 findings ([#625](https://github.com/francisdb/vpin/pull/625))
+- *(obj)* validate mesh files when assembling a table ([#622](https://github.com/francisdb/vpin/pull/622))
+- *(partgroup)* [**breaking**] renumber the space reference like vpinball 10.9 ([#621](https://github.com/francisdb/vpin/pull/621))
+
+### Other
+
+- *(deps)* bump taiki-e/install-action from 2.90.2 to 2.90.11 ([#619](https://github.com/francisdb/vpin/pull/619))
+
 ## [0.41.1](https://github.com/francisdb/vpin/compare/v0.41.0...v0.41.1) - 2026-11-15
 
 ### Fixed
