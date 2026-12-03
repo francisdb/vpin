@@ -109,6 +109,7 @@ impl Kind {
             | Kind::UnstorableText { item, .. }
             | Kind::NonStandardFont { item, .. }
             | Kind::HugeMesh { item, .. }
+            | Kind::InvalidMesh { item, .. }
             | Kind::TextboxUsedForDmd { item }
             | Kind::FastTimer { item, .. }
             | Kind::NegativeLightIntensity { item }

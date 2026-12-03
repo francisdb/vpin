@@ -281,6 +281,16 @@ pub(crate) enum Kind {
         /// record it
         indices: u32,
     },
+    /// A primitive that uses a 3D mesh which vpinball cannot use: the mesh
+    /// data does not read, or its indices point beyond its vertices.
+    /// vpinball 10.9 drops such a mesh at load, so the part is not drawn
+    /// and has no collision; earlier versions could crash on it
+    InvalidMesh {
+        /// Type and name of the primitive
+        item: String,
+        /// What is wrong with the mesh
+        reason: String,
+    },
     /// An image no game item or table setting uses and the script never
     /// names; it only adds to the file
     UnusedImage {
@@ -674,6 +684,7 @@ impl Kind {
             Kind::SoundWithoutExtension { .. } => Severity::Warning,
             Kind::UnreadableImage { error: None, .. } => Severity::Suggestion,
             Kind::NegativeLightIntensity { .. }
+            | Kind::InvalidMesh { .. }
             | Kind::StereoTableSound { .. }
             | Kind::BallIdAssigned { .. } => Severity::Error,
             Kind::MissingOptionExplicit | Kind::RndWithoutRandomize => Severity::Suggestion,
@@ -854,6 +865,10 @@ impl fmt::Display for Kind {
                     .collect();
                 write!(f, "script mixes line endings: {}", styles.join(", "))
             }
+            Kind::InvalidMesh { item, reason } => write!(
+                f,
+                "{item}: {reason}, vpinball drops the mesh: the part is not drawn and has no collision"
+            ),
             Kind::HugeMesh {
                 item,
                 vertices,
@@ -1156,6 +1171,7 @@ impl Kind {
             Kind::DeprecatedTableProperty { .. } => "deprecated-table-property",
             Kind::DeprecatedControllerProperty { .. } => "deprecated-controller-property",
             Kind::HugeMesh { .. } => "huge-mesh",
+            Kind::InvalidMesh { .. } => "invalid-mesh",
             Kind::UnusedImage { .. } => "unused-image",
             Kind::UnusedSound { .. } => "unused-sound",
             Kind::SameAssetData { .. } => "same-asset-data",
@@ -1239,6 +1255,7 @@ pub(crate) fn audit_kinds(vpx: &VPX) -> Vec<Kind> {
     for item in &vpx.gameitems {
         items::check_item_behavior(item, &mut findings);
         items::check_mesh_size(item, &mut findings);
+        items::check_mesh_validity(item, &mut findings);
     }
     items::check_primitive_translucency(vpx, &mut findings);
     assets::check_stereo_sounds(vpx, &mut findings);
