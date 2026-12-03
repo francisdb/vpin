@@ -575,6 +575,20 @@ pub(super) fn read_gameitem_binaries(
                 let frame_path = gameitems_dir.join(&frame_file);
                 if fs.exists(&frame_path) {
                     let animation_frame = read_obj_as_frame(&frame_path, fs)?;
+                    // a frame replaces the vertices of the mesh one for one
+                    if let Some(mesh_vertices) = primitive.num_vertices
+                        && animation_frame.len() != mesh_vertices as usize
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "Animation frame {} of primitive {:?} has {} vertices, its mesh has {mesh_vertices}",
+                                frame_path.display(),
+                                primitive.name,
+                                animation_frame.len()
+                            ),
+                        ));
+                    }
                     frames.push(animation_frame);
                     frame += 1;
                 } else {
@@ -1064,6 +1078,25 @@ mod tests {
         assert!(
             error.to_string().contains("Primitive.Prim1_anim_1.obj"),
             "{error} should name the malformed frame file"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_animation_frame_with_another_vertex_count_is_rejected() -> TestResult {
+        let fs = write_primitive(animated_primitive(&[frame(0.0), frame(1.0)])?)?;
+        let frame_path = table_file("Primitive.Prim1_anim_1.obj");
+        fs.write_file(
+            Path::new(&frame_path),
+            b"o Short\nv 0 0 0\nvt 0 0\nvn 0 0 1\nf 1/1/1 1/1/1 1/1/1\n",
+        )?;
+
+        let error = read_primitive(&fs).expect_err("a short frame should be an error");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let message = error.to_string();
+        assert!(
+            message.contains("Primitive.Prim1_anim_1.obj") && message.contains("has 1 vertices"),
+            "{message} should name the frame file and its vertex count"
         );
         Ok(())
     }
