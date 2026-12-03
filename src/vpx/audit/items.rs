@@ -5,7 +5,9 @@ use super::assets::picture_is_opaque;
 use super::references::item_label;
 use super::{Kind, VPX};
 use crate::vpx::gameitem::GameItemEnum;
+use crate::vpx::gameitem::gate::{Gate, GateType};
 use crate::vpx::gameitem::light::Fader;
+use crate::vpx::gameitem::partgroup::SpaceReference;
 use crate::vpx::gameitem::textbox::TextBox;
 use std::collections::HashMap;
 
@@ -152,6 +154,120 @@ pub(super) fn check_mesh_validity(item: &GameItemEnum, findings: &mut Vec<Kind>)
     });
 }
 
+/// What vpinball fixes when it loads a table (pintable.cpp
+/// `SanitizePhysicsData`): a friction under zero or not a number, on the
+/// table, on the parts whose friction the physics use, and on materials
+pub(super) fn check_friction(vpx: &VPX, findings: &mut Vec<Kind>) {
+    let mut check = |friction: f32, item: String| {
+        if friction.is_nan() || friction < 0.0 {
+            findings.push(Kind::InvalidFriction {
+                item,
+                // the debug form keeps a tiny or huge value short
+                friction: format!("{friction:?}"),
+            });
+        }
+    };
+    check(vpx.gamedata.friction, "table settings".to_string());
+    for item in &vpx.gameitems {
+        let friction = match item {
+            GameItemEnum::Flipper(flipper) => flipper.friction,
+            GameItemEnum::Gate(gate) => gate.friction,
+            GameItemEnum::HitTarget(target) => target.friction,
+            GameItemEnum::Primitive(primitive) => primitive.friction,
+            GameItemEnum::Ramp(ramp) => ramp.friction,
+            GameItemEnum::Rubber(rubber) => rubber.friction,
+            GameItemEnum::Wall(wall) => wall.friction,
+            _ => continue,
+        };
+        check(friction, item_label(item));
+    }
+    match &vpx.gamedata.materials {
+        Some(materials) => {
+            for material in materials {
+                check(material.friction, format!("Material {:?}", material.name));
+            }
+        }
+        None => {
+            for material in vpx.gamedata.materials_physics_old.iter().flatten() {
+                check(material.friction, format!("Material {:?}", material.name));
+            }
+        }
+    }
+}
+
+/// Radius of a default ball in vp units (`PHYS_SKIN`)
+const BALL_RADIUS: f32 = 25.0;
+/// How far the bracket side plates of a gate reach below and above its
+/// axle, in units of the gate length (gate.h)
+const BRACKET_BELOW_AXLE: f32 = 0.050;
+const BRACKET_ABOVE_AXLE: f32 = 0.088;
+/// The room vpinball leaves between the raised plates and the ball
+/// (PhysicsProfileMigration.h `kGateBracketClearance`)
+const GATE_BRACKET_CLEARANCE: f32 = 1.0;
+
+/// The height that lifts the bracket side plates of `gate` clear of a
+/// default ball, or `None` when they do not reach it or raising the gate
+/// would lift its wire above the ball as well
+/// (PhysicsProfileMigration.cpp `GateClearanceHeight`)
+fn gate_clearance_height(gate: &Gate) -> Option<f32> {
+    let length = gate.length;
+    let bracket_bottom = gate.height - BRACKET_BELOW_AXLE * length;
+    let bracket_top = gate.height + BRACKET_ABOVE_AXLE * length;
+    if bracket_bottom >= 2.0 * BALL_RADIUS || bracket_top <= 0.0 {
+        return None;
+    }
+    let raised =
+        ((2.0 * BALL_RADIUS + BRACKET_BELOW_AXLE * length + GATE_BRACKET_CLEARANCE) * 10.0).ceil()
+            / 10.0;
+    // depth and half thickness of the resting wire or plate, in units of
+    // the gate length (collideex.cpp `HitGate::GetLaminaShape`)
+    let (depth, half_thick) = match gate.gate_type {
+        Some(GateType::WireW) => (0.352, 0.006),
+        Some(GateType::WireRectangle) => (0.341, 0.005),
+        Some(GateType::LongPlate) => (0.490, 0.005),
+        Some(GateType::Plate) => (0.350, 0.005),
+        // vpinball loads an absent or unknown type as the W wire
+        Some(GateType::Other(_)) | None => (0.352, 0.006),
+    };
+    let angle_min = gate.angle_min.min(gate.angle_max);
+    let raised_rest_bottom = raised - depth * length * angle_min.cos() - half_thick * length;
+    (raised_rest_bottom < 2.0 * BALL_RADIUS).then_some(raised)
+}
+
+/// vpinball's own audit of the same (TableAudit.cpp). Only gates in the
+/// playfield space collide, so a gate in a group placed in the room is
+/// left alone
+pub(super) fn check_gate_brackets(vpx: &VPX, findings: &mut Vec<Kind>) {
+    // 1 is the 10.9 physics profile
+    if vpx.gamedata.physic_profile != Some(1) {
+        return;
+    }
+    for item in &vpx.gameitems {
+        let GameItemEnum::Gate(gate) = item else {
+            continue;
+        };
+        if !gate.is_visible || !gate.show_bracket {
+            continue;
+        }
+        let in_room = gate.part_group_name.as_deref().is_some_and(|group| {
+            vpx.gameitems.iter().any(|other| {
+                matches!(other, GameItemEnum::PartGroup(part_group)
+                    if part_group.name.eq_ignore_ascii_case(group)
+                        && part_group.space_reference == SpaceReference::Room)
+            })
+        });
+        if in_room {
+            continue;
+        }
+        if let Some(raised) = gate_clearance_height(gate) {
+            findings.push(Kind::GateBracketReachesBall {
+                item: item_label(item),
+                raise_to: format!("{raised:.1}"),
+            });
+        }
+    }
+}
+
 /// vpinball's own audit of the same (pintable.cpp `AuditTable`). The
 /// translucency is the effective one: vpinball already switches it off at
 /// load for an opaque material in a table saved before 10.8
@@ -267,6 +383,120 @@ mod tests {
                 detail: "the bottom is higher than the top",
             }]
         );
+    }
+
+    #[test]
+    fn an_invalid_friction_is_reported_where_the_physics_use_it() {
+        use crate::vpx::gameitem::kicker::Kicker;
+        use crate::vpx::gameitem::rubber::Rubber;
+        use crate::vpx::gameitem::wall::Wall;
+        let mut vpx = clean_vpx();
+        assert_eq!(audit_kinds(&vpx), vec![]);
+        vpx.gamedata.friction = -0.1;
+        vpx.gameitems.push(GameItemEnum::Wall(Wall {
+            name: "Fine".to_string(),
+            friction: 1.5,
+            ..Default::default()
+        }));
+        vpx.gameitems.push(GameItemEnum::Rubber(Rubber {
+            name: "Slippery".to_string(),
+            friction: f32::NAN,
+            ..Default::default()
+        }));
+        // a kicker has no friction the physics use
+        vpx.gameitems.push(GameItemEnum::Kicker(Kicker {
+            name: "Hole".to_string(),
+            ..Default::default()
+        }));
+        vpx.gamedata.gameitems_size += 3;
+        // the template stores its materials the way 10.7 does
+        assert_eq!(vpx.gamedata.materials, None);
+        let materials = vpx.gamedata.materials_physics_old.as_mut();
+        let material = materials
+            .and_then(|materials| materials.first_mut())
+            .expect("a material");
+        material.friction = -2.0;
+        let material_name = material.name.clone();
+        let findings: Vec<Kind> = audit_kinds(&vpx)
+            .into_iter()
+            .filter(|finding| matches!(finding, Kind::InvalidFriction { .. }))
+            .collect();
+        assert_eq!(
+            findings,
+            vec![
+                Kind::InvalidFriction {
+                    item: "table settings".to_string(),
+                    friction: "-0.1".to_string(),
+                },
+                Kind::InvalidFriction {
+                    item: "Rubber \"Slippery\"".to_string(),
+                    friction: "NaN".to_string(),
+                },
+                Kind::InvalidFriction {
+                    item: format!("Material {material_name:?}"),
+                    friction: "-2.0".to_string(),
+                },
+            ]
+        );
+        assert_eq!(findings[0].severity(), Severity::Warning);
+        assert_eq!(
+            findings[1].to_string(),
+            "Rubber \"Slippery\": invalid friction NaN, vpinball sets it to 0 when it loads the table"
+        );
+    }
+
+    #[test]
+    fn a_low_gate_bracket_is_reported_under_the_10_9_profile() {
+        use crate::vpx::gameitem::gate::Gate;
+        use crate::vpx::gameitem::partgroup::PartGroup;
+        let gate = |name: &str, height: f32| Gate {
+            name: name.to_string(),
+            length: 100.0,
+            height,
+            is_visible: true,
+            show_bracket: true,
+            ..Default::default()
+        };
+        let mut vpx = clean_vpx();
+        vpx.gameitems = vec![
+            GameItemEnum::PartGroup(PartGroup {
+                name: "Room".to_string(),
+                space_reference: SpaceReference::Room,
+                ..Default::default()
+            }),
+            GameItemEnum::Gate(gate("Low", 50.0)),
+            // the plates start 5 below the axle, above a ball of 50
+            GameItemEnum::Gate(gate("High", 56.0)),
+            GameItemEnum::Gate(Gate {
+                show_bracket: false,
+                ..gate("Bare", 50.0)
+            }),
+            GameItemEnum::Gate(Gate {
+                part_group_name: Some("room".to_string()),
+                ..gate("Decoration", 50.0)
+            }),
+        ];
+        vpx.collections.clear();
+        vpx.gamedata.collections_size = 0;
+        vpx.gamedata.gameitems_size = 5;
+        let brackets = |vpx: &VPX| -> Vec<Kind> {
+            audit_kinds(vpx)
+                .into_iter()
+                .filter(|finding| matches!(finding, Kind::GateBracketReachesBall { .. }))
+                .collect()
+        };
+        // the 10.8 profile has no bracket colliders
+        assert_eq!(brackets(&vpx), vec![]);
+        vpx.gamedata.physic_profile = Some(1);
+        let findings = brackets(&vpx);
+        assert_eq!(
+            findings,
+            vec![Kind::GateBracketReachesBall {
+                item: "Gate \"Low\"".to_string(),
+                raise_to: "56.0".to_string(),
+            }]
+        );
+        assert_eq!(findings[0].severity(), Severity::Warning);
     }
 
     #[test]
