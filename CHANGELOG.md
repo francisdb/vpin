@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0](https://github.com/francisdb/vpin/compare/v0.42.0...v0.43.0) - 2026-12-08
+
+### Added
+
+- *(light)* add the light radius ([#627](https://github.com/francisdb/vpin/pull/627))
+
+### Other
+
+- *(deps)* bump taiki-e/install-action from 2.90.11 to 2.90.13 ([#626](https://github.com/francisdb/vpin/pull/626))
+
 ## [0.42.0](https://github.com/francisdb/vpin/compare/v0.41.1...v0.42.0) - 2026-12-03
 
 ### Added
