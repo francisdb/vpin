@@ -722,6 +722,18 @@ pub struct Light {
     /// ## BIFF tag
     /// `BHHI`
     pub bulb_halo_height: f32,
+    /// Radius of the light emitting surface in VP units, used for the
+    /// penumbra of raytraced ball shadows and the size of the light's
+    /// reflection on balls.
+    ///
+    /// ## Default
+    /// `None` in tables saved before the field existed: vpinball then uses
+    /// `0.45 * mesh_radius` for bulb lights and `10.0` for other lights.
+    /// New lights get the same value.
+    ///
+    /// ## BIFF tag
+    /// `LTRA` (added in 10.9)
+    pub light_radius: Option<f32>,
     /// Shadow casting mode for this light (Halo mode only).
     ///
     /// Only applies to Halo/Bulb lights ([`is_bulb_light`](Self::is_bulb_light)
@@ -870,7 +882,8 @@ struct LightJson {
     mesh_radius: f32,
     bulb_modulate_vs_add: f32,
     bulb_halo_height: f32,
-
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    light_radius: Option<f32>,
     shadows: Option<ShadowMode>,
     fader: Option<Fader>,
     visible: Option<bool>,
@@ -911,6 +924,7 @@ impl LightJson {
             mesh_radius: light.mesh_radius,
             bulb_modulate_vs_add: light.bulb_modulate_vs_add,
             bulb_halo_height: light.bulb_halo_height,
+            light_radius: light.light_radius,
             shadows: light.shadows.clone(),
             fader: light.fader.clone(),
             visible: light.visible,
@@ -950,6 +964,7 @@ impl LightJson {
             mesh_radius: self.mesh_radius,
             bulb_modulate_vs_add: self.bulb_modulate_vs_add,
             bulb_halo_height: self.bulb_halo_height,
+            light_radius: self.light_radius,
             shadows: self.shadows.clone(),
             fader: self.fader.clone(),
             visible: self.visible,
@@ -1058,6 +1073,7 @@ impl Default for Light {
             mesh_radius,
             bulb_modulate_vs_add,
             bulb_halo_height,
+            light_radius: None,
             shadows,
             fader,
             visible,
@@ -1106,6 +1122,7 @@ impl BiffRead for Light {
                 "BMSC" => light.mesh_radius = reader.get_f32()?,
                 "BMVA" => light.bulb_modulate_vs_add = reader.get_f32()?,
                 "BHHI" => light.bulb_halo_height = reader.get_f32()?,
+                "LTRA" => light.light_radius = Some(reader.get_f32()?),
                 "SHDW" => light.shadows = Some(reader.get_u32()?.into()),
                 "FADE" => light.fader = Some(reader.get_u32()?.into()),
                 "VSBL" => light.visible = Some(reader.get_bool()?),
@@ -1175,6 +1192,9 @@ impl BiffWrite for Light {
         writer.write_tagged_f32("BMSC", self.mesh_radius);
         writer.write_tagged_f32("BMVA", self.bulb_modulate_vs_add);
         writer.write_tagged_f32("BHHI", self.bulb_halo_height);
+        if let Some(light_radius) = self.light_radius {
+            writer.write_tagged_f32("LTRA", light_radius);
+        }
         if let Some(shadows) = &self.shadows {
             writer.write_tagged_u32("SHDW", shadows.into());
         }

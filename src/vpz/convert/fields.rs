@@ -290,6 +290,7 @@ pub(super) const ITEM_7: &[Field] = &[
     Field::new("IMMO", "image_mode", Some(Value::Bool)),
     Field::new("LIDB", "depth_bias", Some(Value::Float)),
     Field::new("LINK", "state_src_link", Some(Value::String)),
+    Field::new("LTRA", "light_radius", Some(Value::Float)),
     Field::new("RADI", "radius", Some(Value::Float)),
     Field::new("SHAP", "shape", None),
     Field::new("SHBM", "show_bulb_mesh", Some(Value::Bool)),
