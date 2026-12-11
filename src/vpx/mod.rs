@@ -801,8 +801,21 @@ fn read_mac<F: Read + Seek>(comp: &mut CompoundFile<F>) -> io::Result<Vec<u8>> {
 
 fn write_mac<F: Read + Write + Seek>(comp: &mut CompoundFile<F>, mac: &[u8]) -> io::Result<()> {
     let mac_path = Path::new(MAIN_SEPARATOR_STR).join("GameStg").join("MAC");
-    let mut mac_stream = comp.create_stream(mac_path)?;
-    mac_stream.write_all(mac)
+    write_stream(comp, mac_path, mac)
+}
+
+/// Writes `data` as the stream at `path`, replacing any stream there.
+///
+/// The stream is flushed before it is dropped: a stream buffers small
+/// writes, and an error while writing them out on drop would be lost.
+pub(crate) fn write_stream<F: Read + Write + Seek, P: AsRef<Path>>(
+    comp: &mut CompoundFile<F>,
+    path: P,
+    data: &[u8],
+) -> io::Result<()> {
+    let mut stream = comp.create_stream(path)?;
+    stream.write_all(data)?;
+    stream.flush()
 }
 
 #[derive(Clone, Debug)]
@@ -1032,11 +1045,8 @@ fn write_game_data<F: Read + Write + Seek>(
         .join("GameStg")
         .join("GameData");
     // we expect GameStg to exist
-    let mut game_data_stream = comp.create_stream(&game_data_path)?;
     let data = gamedata::write_gamedata_records(gamedata, version, counts);
-    game_data_stream.write_all(&data)
-    // this flush was required before but now it's working without
-    // game_data_stream.flush()
+    write_stream(comp, &game_data_path, &data)
 }
 
 #[instrument(skip(comp, gamedata), fields(gameitem_count = gamedata.gameitems_size))]
@@ -1075,9 +1085,8 @@ fn write_gameitem<F: Read + Write + Seek>(
     path: &Path,
     gameitem: &GameItemEnum,
 ) -> Result<(), Error> {
-    let mut stream = comp.create_stream(path)?;
     let data = gameitem::write(gameitem);
-    stream.write_all(&data)
+    write_stream(comp, path, &data)
 }
 
 #[instrument(skip(comp, gamedata), fields(sound_count = gamedata.sounds_size))]
@@ -1121,12 +1130,11 @@ fn write_sounds<F: Read + Write + Seek>(
         let path = Path::new(MAIN_SEPARATOR_STR)
             .join("GameStg")
             .join(format!("Sound{index}"));
-        let mut stream = comp.create_stream(&path)?;
         let mut writer = BiffWriter::with_capacity(
             sound.data.len() + sound.name.len() + sound.path.len() + 1024,
         );
         sound::write(file_version, sound, &mut writer);
-        stream.write_all(writer.get_data())?;
+        write_stream(comp, &path, writer.get_data())?;
     }
     Ok(())
 }
@@ -1156,9 +1164,8 @@ fn write_collections<F: Read + Write + Seek>(
         let path = Path::new(MAIN_SEPARATOR_STR)
             .join("GameStg")
             .join(format!("Collection{index}"));
-        let mut stream = comp.create_stream(&path)?;
         let data = collection::write(collection);
-        stream.write_all(&data)?;
+        write_stream(comp, &path, &data)?;
     }
     Ok(())
 }
@@ -1210,7 +1217,7 @@ fn write_image<F: Read + Write + Seek>(
     let mut writer = BiffWriter::with_capacity(image.data_len() + 1024);
     image.biff_write(&mut writer);
     stream.write_all(writer.get_data())?;
-    Ok(())
+    stream.flush()
 }
 
 /// One image converted by [`VpxFile::images_to_webp`].
@@ -1283,9 +1290,8 @@ fn write_fonts<F: Read + Write + Seek>(
 ) -> io::Result<()> {
     for (index, font) in fonts.iter().enumerate() {
         let path = format!("GameStg/Font{index}");
-        let mut stream = comp.create_stream(&path)?;
         let data = pinbinary::write(font);
-        stream.write_all(&data)?;
+        write_stream(comp, &path, &data)?;
     }
     Ok(())
 }
@@ -1315,8 +1321,7 @@ fn write_custominfotags<F: Read + Write + Seek>(
         .join("CustomInfoTags");
 
     let data = custominfotags::write_custominfotags(tags);
-    let mut stream = comp.create_stream(path)?;
-    stream.write_all(&data)
+    write_stream(comp, path, &data)
 }
 
 /// Table dimensions for UV coordinate calculation
@@ -1878,5 +1883,68 @@ mod tests {
             ),
         );
         assert!(!script_path.exists());
+    }
+
+    /// A file that accepts the first `budget` bytes written and fails every
+    /// write after that.
+    struct FailingFile {
+        inner: Cursor<Vec<u8>>,
+        budget: usize,
+    }
+
+    impl Read for FailingFile {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.inner.read(buf)
+        }
+    }
+
+    impl Seek for FailingFile {
+        fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    impl Write for FailingFile {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.len() > self.budget {
+                return Err(io::Error::other("disk full"));
+            }
+            self.budget -= buf.len();
+            self.inner.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    #[test]
+    fn write_stream_returns_the_error_of_a_small_write() -> io::Result<()> {
+        let mut comp = CompoundFile::create(Cursor::new(Vec::new()))?;
+        comp.create_storage("/GameStg")?;
+        comp.flush()?;
+        let bytes = comp.into_inner().into_inner();
+
+        // Measure what creating the empty stream writes, then allow exactly
+        // that, so only writing the stream's data fails.
+        let file = FailingFile {
+            inner: Cursor::new(bytes.clone()),
+            budget: usize::MAX,
+        };
+        let mut comp = CompoundFile::open(file)?;
+        comp.create_stream("/GameStg/Version")?;
+        let budget = usize::MAX - comp.into_inner().budget;
+
+        let file = FailingFile {
+            inner: Cursor::new(bytes),
+            budget,
+        };
+        let mut comp = CompoundFile::open(file)?;
+        let result = write_stream(&mut comp, "/GameStg/Version", &[1, 2, 3, 4]);
+        assert_eq!(
+            result.map_err(|e| e.to_string()),
+            Err("disk full".to_string())
+        );
+        Ok(())
     }
 }
