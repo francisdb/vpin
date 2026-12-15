@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.1](https://github.com/francisdb/vpin/compare/v0.43.0...v0.43.1) - 2026-12-15
+
+### Other
+
+- *(deps)* update walkdir requirement from 2.5.0 to 3.1.0 ([#632](https://github.com/francisdb/vpin/pull/632))
+
 ## [0.43.0](https://github.com/francisdb/vpin/compare/v0.42.0...v0.43.0) - 2026-12-08
 
 ### Added
