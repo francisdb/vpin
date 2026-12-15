@@ -6,6 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.1](https://github.com/francisdb/vpin/compare/v0.43.0...v0.43.1) - 2026-12-15
+
+### Fixed
+
+- return write errors of small streams ([#629](https://github.com/francisdb/vpin/pull/629))
+
+### Other
+
+- *(deps)* bump taiki-e/install-action from 2.90.13 to 2.91.0 ([#631](https://github.com/francisdb/vpin/pull/631))
+- *(deps)* update cfb requirement from 0.16.0 to 0.17.0 ([#630](https://github.com/francisdb/vpin/pull/630))
+- *(deps)* update walkdir requirement from 2.5.0 to 3.1.0 ([#632](https://github.com/francisdb/vpin/pull/632))
+
 ## [0.43.0](https://github.com/francisdb/vpin/compare/v0.42.0...v0.43.0) - 2026-12-08
 
 ### Added
