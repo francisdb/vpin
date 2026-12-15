@@ -374,9 +374,8 @@ fn write_stream_string<F: Read + Write + Seek>(
     path: &Path,
     str: &str,
 ) -> std::io::Result<()> {
-    let mut stream = comp.create_stream(path)?;
     let wide = encode_utf16le(str);
-    stream.write_all(&wide)
+    super::write_stream(comp, path, &wide)
 }
 
 fn read_stream_binary<F: Read + Seek>(
@@ -394,8 +393,7 @@ fn write_stream_binary<F: Read + Write + Seek>(
     path: &Path,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    let mut stream = comp.create_stream(path)?;
-    stream.write_all(bytes)
+    super::write_stream(comp, path, bytes)
 }
 
 /// The shape of `info.json` in an extracted table directory. The

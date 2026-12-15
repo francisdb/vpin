@@ -102,7 +102,8 @@ pub(crate) fn write_version<F: Read + Write + Seek>(
     // we expect GameStg to exist
     let version_path = vpx_version_path();
     let mut stream = comp.create_stream(version_path)?;
-    write_version_data(version, &mut stream)
+    write_version_data(version, &mut stream)?;
+    stream.flush()
 }
 
 fn read_version_data<F: Read + Seek>(stream: &mut Stream<F>) -> io::Result<Version> {
