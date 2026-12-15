@@ -119,7 +119,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 env_logger = "0.11"
 dirs = "7.0.0"
 pretty_assertions = "1.4.1"
-walkdir = "2.5.0"
+walkdir = "3.1.0"
 testresult = "0.4.1"
 # no fork or timeout: they pull in process handling the wasm targets lack
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
