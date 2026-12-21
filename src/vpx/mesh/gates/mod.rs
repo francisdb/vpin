@@ -109,34 +109,33 @@ fn generate_bracket_mesh(gate: &Gate) -> (Vec<VertexWrapper>, Vec<VpxFace>) {
 
 /// Generate gate wire/plate mesh.
 ///
-/// Mirrors VPinball's `Gate::GenerateWireMesh` (gate.cpp:527-531):
-/// applies `RotateZ` only - **no** `Scale(length)` and no translation.
-/// VPinball's runtime renderer (`RenderDynamic`, gate.cpp:417-418)
-/// adds the length scale on top, but its OBJ exporter does not. By
-/// always producing the unscaled form we match the exporter byte-for
-/// -byte; consumers that want the runtime appearance (e.g. glTF)
-/// should apply `gate.length` as a node-level scale.
+/// Mirrors vpinball's `Gate::GenerateWireMesh`: the span (X) and thickness
+/// (Y) scale with `gate.length`, the hanging depth (Z) with the height of the
+/// wire/plate. Normals take the inverse scale.
 ///
-/// Note that this is asymmetric with `generate_bracket_mesh`, which
-/// does bake in `Scale(length)` - vpinball's bracket exporter does
-/// the same, so the bracket needs no additional scaling.
+/// Note: Translation is NOT applied here - use gate.center and height for node transform.
 fn generate_wire_mesh(
     gate: &Gate,
     mesh: &[Vertex3dNoTex2],
     indices: &[u16],
 ) -> (Vec<VertexWrapper>, Vec<VpxFace>) {
-    let world_matrix = Matrix3D::rotate_z(gate.rotation.to_radians());
+    let rot_matrix = Matrix3D::rotate_z(gate.rotation.to_radians());
+    let vertical_scale =
+        gate.effective_height_scale() / gate.effective_gate_type().lamina_shape().0;
+    let inverse = |scale: f32| if scale.abs() > 1e-6 { 1.0 / scale } else { 0.0 };
+    let (inv_length, inv_vertical) = (inverse(gate.length), inverse(vertical_scale));
 
     let vertices: Vec<VertexWrapper> = mesh
         .iter()
         .map(|v| {
-            // Transform position (rotation and scale)
-            let pos = Vertex3D::new(v.x, v.y, v.z);
-            let transformed_pos = world_matrix.transform_vertex(pos);
+            let pos = Vertex3D::new(v.x * gate.length, v.y * gate.length, v.z * vertical_scale);
+            let transformed_pos = rot_matrix.transform_vertex(pos);
 
-            // Transform normal (rotation only, not scale)
-            let rot_matrix = Matrix3D::rotate_z(gate.rotation.to_radians());
-            let normal = rot_matrix.transform_normal(v.nx, v.ny, v.nz);
+            let normal = rot_matrix.transform_normal(
+                v.nx * inv_length,
+                v.ny * inv_length,
+                v.nz * inv_vertical,
+            );
             let normal = normal.normalized();
 
             VertexWrapper {
@@ -190,11 +189,7 @@ pub fn build_gate_meshes(gate: &Gate) -> Option<GateMeshes> {
 /// runtime visibility flag) - it only filters at the table level via
 /// `m_uiVisible`. The OBJ exporter uses this variant to match.
 pub(crate) fn build_gate_meshes_unchecked(gate: &Gate) -> Option<GateMeshes> {
-    let gate_type = gate
-        .gate_type
-        .as_ref()
-        .unwrap_or(&GateType::UNKNOWN_FALLBACK);
-    let (mesh, indices) = get_mesh_for_type(gate_type);
+    let (mesh, indices) = get_mesh_for_type(gate.effective_gate_type());
 
     Some(GateMeshes {
         bracket: if gate.show_bracket {
@@ -275,6 +270,42 @@ mod tests {
                 result.is_some(),
                 "Failed to generate mesh for {:?}",
                 gate_type
+            );
+        }
+    }
+
+    #[test]
+    fn test_wire_height_is_independent_of_length() {
+        let size = |vertices: &[VertexWrapper]| {
+            let extent = |axis: fn(&Vertex3dNoTex2) -> f32| {
+                let values = vertices.iter().map(|v| axis(&v.vertex));
+                let min = values.clone().fold(f32::INFINITY, f32::min);
+                (min, values.fold(f32::NEG_INFINITY, f32::max) - min)
+            };
+            (extent(|v| v.x).1, extent(|v| v.z).0)
+        };
+        for gate_type in [
+            GateType::WireW,
+            GateType::WireRectangle,
+            GateType::Plate,
+            GateType::LongPlate,
+        ] {
+            let mut gate = make_test_gate(gate_type, true, true);
+            gate.rotation = 0.0;
+            let legacy = build_gate_meshes(&gate).unwrap();
+            let (legacy_span, legacy_bottom) = size(&legacy.wire.0);
+            // the mesh bottom is the reference height, within its rounding
+            let height = gate.effective_height_scale();
+            assert!((legacy_bottom + height).abs() < 0.01 * gate.length);
+
+            gate.height_scale = Some(height * 2.0);
+            let tall = build_gate_meshes(&gate).unwrap();
+            let (span, bottom) = size(&tall.wire.0);
+            assert!((span - legacy_span).abs() < 1e-3);
+            assert!((bottom - legacy_bottom * 2.0).abs() < 1e-3);
+            assert_eq!(
+                size(&tall.bracket.unwrap().0),
+                size(&legacy.bracket.unwrap().0)
             );
         }
     }

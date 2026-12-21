@@ -385,6 +385,7 @@ pub(super) const ITEM_10: &[Field] = &[
     Field::new("GSUP", "show_bracket", Some(Value::Bool)),
     Field::new("GVSB", "visible", Some(Value::Bool)),
     Field::new("HGTH", "height", Some(Value::Float)),
+    Field::new("HISC", "height_scale", Some(Value::Float)),
     Field::new("LGTH", "length", Some(Value::Float)),
     Field::new("MATR", "material", Some(Value::String)),
     Field::new("REEN", "reflection_enabled", Some(Value::Bool)),
