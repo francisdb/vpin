@@ -45,6 +45,19 @@ impl GateType {
     /// time (since svn r3583 / git 8cc5a7a1a) and also uses it as the default
     /// for tables predating the `GATY` tag.
     pub const UNKNOWN_FALLBACK: GateType = GateType::WireW;
+
+    /// Distance from the pivot to the bottom of the wire or plate, and half
+    /// its thickness, both in units of the gate length
+    /// (`HitGate::GetLaminaShape` in vpinball's `collideex.cpp`).
+    pub(crate) fn lamina_shape(&self) -> (f32, f32) {
+        match self {
+            GateType::WireW => (0.352, 0.006),
+            GateType::WireRectangle => (0.341, 0.005),
+            GateType::Plate => (0.350, 0.005),
+            GateType::LongPlate => (0.490, 0.005),
+            GateType::Other(_) => Self::UNKNOWN_FALLBACK.lamina_shape(),
+        }
+    }
 }
 
 impl From<u32> for GateType {
@@ -151,14 +164,26 @@ pub struct Gate {
     pub name: String,
     /// BIFF tag: `VCEN`
     pub center: Vertex2D,
-    /// Length of the gate in VP units. Scales the wire/plate mesh and sets the
-    /// half-length of the collision line segment.
+    /// Length of the gate in VP units. Scales the bracket, and the span and
+    /// thickness of the wire/plate mesh, and sets the half-length of the
+    /// collision line segment.
     ///
     /// Default: `100.0`
     ///
     /// BIFF tag: `LGTH`
     pub length: f32,
-    /// Height of the gate above its base surface, in VP units.
+    /// Height of the wire/plate in VP units, from the pivot to its bottom.
+    /// The bracket does not depend on it.
+    ///
+    /// `None` in tables saved before the field existed: vpinball then uses
+    /// `length` times a factor of the gate type: `0.352` for
+    /// [`GateType::WireW`], `0.341` for [`GateType::WireRectangle`], `0.350`
+    /// for [`GateType::Plate`] and `0.490` for [`GateType::LongPlate`].
+    ///
+    /// BIFF tag: `HISC` (added in 10.9)
+    pub height_scale: Option<f32>,
+    /// Height of the gate's pivot above its base surface, in VP units. Not the
+    /// size of the gate, see [`height_scale`](Self::height_scale).
     /// Also determines the top of the bracket collision posts (base .. base + height).
     ///
     /// Default: `50.0`
@@ -316,11 +341,29 @@ pub struct Gate {
 }
 impl_shared_attributes!(Gate);
 
+impl Gate {
+    /// The gate type vpinball loads: the W wire when absent or unknown
+    pub(crate) fn effective_gate_type(&self) -> &GateType {
+        match &self.gate_type {
+            Some(GateType::Other(_)) | None => &GateType::UNKNOWN_FALLBACK,
+            Some(gate_type) => gate_type,
+        }
+    }
+
+    /// The [`height_scale`](Self::height_scale), or the value vpinball
+    /// derives at load when it is absent
+    pub(crate) fn effective_height_scale(&self) -> f32 {
+        self.height_scale
+            .unwrap_or_else(|| self.length * self.effective_gate_type().lamina_shape().0)
+    }
+}
+
 impl Default for Gate {
     fn default() -> Self {
         Self {
             center: Default::default(),
             length: 100.0,
+            height_scale: None,
             height: 50.0,
             rotation: -90.0,
             material: Default::default(),
@@ -354,6 +397,8 @@ impl Default for Gate {
 pub(crate) struct GateJson {
     center: Vertex2D,
     length: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height_scale: Option<f32>,
     height: f32,
     rotation: f32,
     material: String,
@@ -388,6 +433,7 @@ impl GateJson {
         Self {
             center: gate.center,
             length: gate.length,
+            height_scale: gate.height_scale,
             height: gate.height,
             rotation: gate.rotation,
             material: gate.material.clone(),
@@ -415,6 +461,7 @@ impl GateJson {
         Gate {
             center: self.center,
             length: self.length,
+            height_scale: self.height_scale,
             height: self.height,
             rotation: self.rotation,
             material: self.material.clone(),
@@ -479,6 +526,9 @@ impl BiffRead for Gate {
                 }
                 "LGTH" => {
                     gate.length = reader.get_f32()?;
+                }
+                "HISC" => {
+                    gate.height_scale = Some(reader.get_f32()?);
                 }
                 "HGTH" => {
                     gate.height = reader.get_f32()?;
@@ -559,6 +609,9 @@ impl BiffWrite for Gate {
     fn biff_write(&self, writer: &mut biff::BiffWriter) {
         writer.write_tagged("VCEN", &self.center);
         writer.write_tagged_f32("LGTH", self.length);
+        if let Some(height_scale) = self.height_scale {
+            writer.write_tagged_f32("HISC", height_scale);
+        }
         writer.write_tagged_f32("HGTH", self.height);
         writer.write_tagged_f32("ROTA", self.rotation);
         writer.write_tagged_string("MATR", &self.material);
@@ -613,6 +666,7 @@ mod tests {
         let gate = Gate {
             center: Vertex2D::new(1.0, 2.0),
             length: 3.0,
+            height_scale: Some(3.5),
             height: 4.0,
             rotation: 5.0,
             material: "material".to_string(),
@@ -646,6 +700,26 @@ mod tests {
         Gate::biff_write(&gate, &mut writer);
         let gate_read = Gate::biff_read(&mut BiffReader::new(writer.get_data())).unwrap();
         assert_eq!(gate, gate_read);
+    }
+
+    #[test]
+    fn test_absent_height_scale() {
+        let gate = Gate {
+            length: 200.0,
+            gate_type: Some(GateType::LongPlate),
+            ..Default::default()
+        };
+        let mut writer = BiffWriter::new();
+        Gate::biff_write(&gate, &mut writer);
+        let data = writer.get_data();
+        assert!(!data.windows(4).any(|tag| tag == b"HISC"));
+        let gate_read = Gate::biff_read(&mut BiffReader::new(data)).unwrap();
+        assert_eq!(gate_read.height_scale, None);
+        assert_eq!(gate_read.effective_height_scale(), 98.0);
+
+        let json = serde_json::to_value(&gate).unwrap();
+        assert_eq!(json.get("height_scale"), None);
+        assert_eq!(serde_json::from_value::<Gate>(json).unwrap(), gate);
     }
 
     #[test]

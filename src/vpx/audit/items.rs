@@ -5,7 +5,7 @@ use super::assets::picture_is_opaque;
 use super::references::item_label;
 use super::{Kind, VPX};
 use crate::vpx::gameitem::GameItemEnum;
-use crate::vpx::gameitem::gate::{Gate, GateType};
+use crate::vpx::gameitem::gate::Gate;
 use crate::vpx::gameitem::light::Fader;
 use crate::vpx::gameitem::partgroup::SpaceReference;
 use crate::vpx::gameitem::textbox::TextBox;
@@ -219,18 +219,10 @@ fn gate_clearance_height(gate: &Gate) -> Option<f32> {
     let raised =
         ((2.0 * BALL_RADIUS + BRACKET_BELOW_AXLE * length + GATE_BRACKET_CLEARANCE) * 10.0).ceil()
             / 10.0;
-    // depth and half thickness of the resting wire or plate, in units of
-    // the gate length (collideex.cpp `HitGate::GetLaminaShape`)
-    let (depth, half_thick) = match gate.gate_type {
-        Some(GateType::WireW) => (0.352, 0.006),
-        Some(GateType::WireRectangle) => (0.341, 0.005),
-        Some(GateType::LongPlate) => (0.490, 0.005),
-        Some(GateType::Plate) => (0.350, 0.005),
-        // vpinball loads an absent or unknown type as the W wire
-        Some(GateType::Other(_)) | None => (0.352, 0.006),
-    };
+    let (_, half_thick) = gate.effective_gate_type().lamina_shape();
     let angle_min = gate.angle_min.min(gate.angle_max);
-    let raised_rest_bottom = raised - depth * length * angle_min.cos() - half_thick * length;
+    let raised_rest_bottom =
+        raised - gate.effective_height_scale() * angle_min.cos() - half_thick * length;
     (raised_rest_bottom < 2.0 * BALL_RADIUS).then_some(raised)
 }
 
